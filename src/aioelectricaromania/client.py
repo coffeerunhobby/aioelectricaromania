@@ -5,41 +5,59 @@ behind a bearer token, so there is no HTML scraping here: ``/login`` returns an
 ``app_token`` that authorises every subsequent call. The token is refreshed
 transparently when the API answers 401.
 
-The client owns its own :class:`aiohttp.ClientSession` (built on the connector of
-the session it is given, if any) so the token and headers stay isolated.
+The caller owns the :class:`aiohttp.ClientSession`; when none is given, the client
+creates one and closes it in :meth:`ElectricaApiClient.close`.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from typing import Any, Final
 
 import aiohttp
 
 from .const import (
-    CLIENT_DATA_URL,
-    CONTRACT_URL,
-    CONVENTION_URL,
-    HIERARCHY_URL,
+    BASE_URL,
+    CLIENT_DATA_PATH,
+    CONTRACT_PATH,
+    CONVENTION_PATH,
+    HIERARCHY_PATH,
     HISTORY_LOOKBACK_DAYS,
-    INVOICES_URL,
-    LOGIN_URL,
-    METER_LIST_URL,
-    PAYMENTS_URL,
-    READINGS_URL,
+    INVOICES_PATH,
+    LOGIN_PATH,
+    METER_LIST_PATH,
+    PAYMENTS_PATH,
+    READINGS_PATH,
     REQUEST_TIMEOUT,
-    SET_INDEX_URL,
+    SET_INDEX_PATH,
     USER_AGENT,
 )
 from .exceptions import ElectricaAuthError, ElectricaConnectionError, ElectricaError
-from .models import ConsumptionPoint
+from .models import ConsumptionPoint, PointData
+from .parser import apply_hierarchy, parse_contract, parse_convention, parse_meter, parse_readings
 
 
 def _unreachable(err: aiohttp.ClientError) -> ElectricaConnectionError:
     """A fixed message: aiohttp's own text can quote the URL, which carries
     client codes and consumption point numbers."""
     return ElectricaConnectionError(f"Electrica could not be reached ({type(err).__name__})")
+
+
+@asynccontextmanager
+async def _together() -> AsyncIterator[asyncio.TaskGroup]:
+    """Run independent requests at the same time; the first failure cancels the rest.
+
+    The failure is raised as itself rather than wrapped in an ExceptionGroup.
+    """
+    try:
+        async with asyncio.TaskGroup() as group:
+            yield group
+    except ExceptionGroup as failed:
+        auth = [err for err in failed.exceptions if isinstance(err, ElectricaAuthError)]
+        raise (auth or failed.exceptions)[0]  # noqa: B904 - the group adds nothing
 
 
 class ElectricaApiClient:
@@ -50,36 +68,33 @@ class ElectricaApiClient:
         username: str,
         password: str,
         session: aiohttp.ClientSession | None = None,
+        *,
+        request_timeout: float = REQUEST_TIMEOUT,
+        base_url: str = BASE_URL,
     ) -> None:
+        self._base_url = base_url.rstrip("/")
         self._username = username
         self._password = password
-        self._token: str | None = None
-        self._owns_session = session is None
-
-        if session is not None:
-            connector = session.connector
-            self._session = aiohttp.ClientSession(
-                connector=connector,
-                connector_owner=False,
-                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
-                headers=self._base_headers(),
-            )
-        else:
-            self._session = aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
-                headers=self._base_headers(),
-            )
-
-    @staticmethod
-    def _base_headers() -> dict[str, str]:
-        return {
+        self._headers = {
             "User-Agent": USER_AGENT,
             "Accept": "application/json, text/plain, */*",
             "Content-Type": "application/json",
         }
+        self._timeout = aiohttp.ClientTimeout(total=request_timeout)
+        self._session = session
+        self._owns_session = session is None
+        self._token: str | None = None
+        self._login_lock = asyncio.Lock()
+        self._logins = 0
+
+    def _get_session(self) -> aiohttp.ClientSession:
+        if self._session is None:
+            self._session = aiohttp.ClientSession()
+        return self._session
 
     async def close(self) -> None:
-        if not self._session.closed:
+        """Close the session if this client created it."""
+        if self._owns_session and self._session is not None and not self._session.closed:
             await self._session.close()
 
     # ── Auth ────────────────────────────────────────────────────────────────
@@ -95,13 +110,13 @@ class ElectricaApiClient:
         """
         payload = {"email": self._username, "parola": self._password}
         try:
-            async with self._session.post(LOGIN_URL, json=payload) as resp:
+            async with self._get_session().post(
+                self._base_url + LOGIN_PATH, json=payload, headers=self._headers, timeout=self._timeout
+            ) as resp:
                 if resp.status in (401, 403):
                     raise ElectricaAuthError("Invalid e-mail or password")
-                if resp.status >= 500:
-                    raise ElectricaConnectionError(
-                        f"Electrica API error: HTTP {resp.status}"
-                    )
+                if resp.status == 429 or resp.status >= 500:
+                    raise ElectricaConnectionError(f"Electrica login failed: HTTP {resp.status}")
                 data = await self._decode(resp)
         except aiohttp.ClientError as err:
             raise _unreachable(err) from err
@@ -121,7 +136,14 @@ class ElectricaApiClient:
             )
 
         self._token = token
+        self._logins += 1
         return token
+
+    async def _renew_token(self, login: int) -> None:
+        """Log in again, once for all the requests that ran on login number ``login``."""
+        async with self._login_lock:
+            if self._logins == login:
+                await self.async_login()
 
     @staticmethod
     def _extract_token(data: Any) -> str | None:
@@ -163,22 +185,22 @@ class ElectricaApiClient:
 
     # ── Core request helper ─────────────────────────────────────────────────
     async def _request(
-        self, method: str, url: str, payload: dict[str, Any] | None = None
+        self, method: str, path: str, payload: dict[str, Any] | None = None
     ) -> Any:
         """Issue an authenticated request, logging in / retrying once on 401."""
         if self._token is None:
-            await self.async_login()
+            await self._renew_token(self._logins)
 
         for attempt in (1, 2):
-            headers = {"Authorization": f"Bearer {self._token}"}
+            login = self._logins
+            headers = {**self._headers, "Authorization": f"Bearer {self._token}"}
             try:
-                async with self._session.request(
-                    method, url, json=payload, headers=headers
+                async with self._get_session().request(
+                    method, self._base_url + path, json=payload, headers=headers, timeout=self._timeout
                 ) as resp:
                     if resp.status in (401, 403) and attempt == 1:
                         # Token expired — re-authenticate once and replay.
-                        self._token = None
-                        await self.async_login()
+                        await self._renew_token(login)
                         continue
                     if resp.status in (401, 403):
                         raise ElectricaAuthError("Session rejected by Electrica")
@@ -195,33 +217,59 @@ class ElectricaApiClient:
 
         raise ElectricaAuthError("Could not authenticate with Electrica")
 
-    async def _get(self, url: str) -> Any:
-        return await self._request("GET", url)
+    async def _get(self, path: str) -> Any:
+        return await self._request("GET", path)
 
-    async def _post(self, url: str, payload: dict[str, Any]) -> Any:
-        return await self._request("POST", url, payload)
+    async def _post(self, path: str, payload: dict[str, Any]) -> Any:
+        return await self._request("POST", path, payload)
 
     # ── Endpoints ───────────────────────────────────────────────────────────
     async def async_get_hierarchy(self) -> Any:
         """Client codes and their NLCs — the entry point for everything else."""
-        return await self._get(HIERARCHY_URL)
+        return await self._get(HIERARCHY_PATH)
 
     async def async_get_client_data(self, client_code: str) -> Any:
-        return await self._get(CLIENT_DATA_URL.format(client_code=client_code))
+        return await self._get(CLIENT_DATA_PATH.format(client_code=client_code))
 
     async def async_get_contract(self, nlc: str) -> Any:
-        return await self._get(CONTRACT_URL.format(nlc=nlc))
+        return await self._get(CONTRACT_PATH.format(nlc=nlc))
 
     async def async_get_meter_list(self, nlc: str) -> Any:
-        return await self._get(METER_LIST_URL.format(nlc=nlc))
+        return await self._get(METER_LIST_PATH.format(nlc=nlc))
 
     async def async_get_readings(self, client_code: str, nlc: str) -> Any:
         return await self._get(
-            READINGS_URL.format(client_code=client_code, nlc=nlc)
+            READINGS_PATH.format(client_code=client_code, nlc=nlc)
         )
 
     async def async_get_convention(self, nlc: str) -> Any:
-        return await self._get(CONVENTION_URL.format(nlc=nlc))
+        return await self._get(CONVENTION_PATH.format(nlc=nlc))
+
+    async def async_get_point(self, point: ConsumptionPoint, hierarchy: Any) -> PointData:
+        """Everything for one consumption point except invoices and payments.
+
+        Those belong to the client code, which several points can share. The
+        independent requests run at the same time.
+        """
+        async with _together() as group:
+            contract = group.create_task(self.async_get_contract(point.nlc))
+            meters = group.create_task(self.async_get_meter_list(point.nlc))
+            readings = group.create_task(self.async_get_readings(point.client_code, point.nlc))
+            convention = group.create_task(self.async_get_convention(point.nlc))
+
+        data = PointData(nlc=point.nlc, client_code=point.client_code, address=point.address)
+        apply_hierarchy(data, hierarchy)
+        data.contract = parse_contract(contract.result())
+        meter = parse_meter(meters.result())
+        data.meter_serial = meter.get("meter_serial")
+        # The meter list is authoritative for the self-reading window; the
+        # hierarchy, applied above, is only a fallback.
+        data.pac_start = meter.get("pac_start") or data.pac_start
+        data.pac_end = meter.get("pac_end") or data.pac_end
+        data.pac_available = bool(meter.get("pac_available"))
+        data.readings = parse_readings(readings.result())
+        data.convention = parse_convention(convention.result())
+        return data
 
     @staticmethod
     def _date_range(lookback_days: int = HISTORY_LOOKBACK_DAYS) -> tuple[str, str]:
@@ -236,7 +284,7 @@ class ElectricaApiClient:
         """Invoice history for a client code (defaults to the last two years)."""
         start_date, end_date = self._date_range()
         return await self._get(
-            INVOICES_URL.format(
+            INVOICES_PATH.format(
                 client_code=client_code,
                 start_date=start_date,
                 end_date=end_date,
@@ -248,7 +296,7 @@ class ElectricaApiClient:
         """Payment history for a client code (defaults to the last two years)."""
         start_date, end_date = self._date_range()
         return await self._get(
-            PAYMENTS_URL.format(
+            PAYMENTS_PATH.format(
                 client_code=client_code,
                 start_date=start_date,
                 end_date=end_date,
@@ -281,7 +329,7 @@ class ElectricaApiClient:
                 }
             ],
         }
-        data = await self._post(SET_INDEX_URL, payload)
+        data = await self._post(SET_INDEX_PATH, payload)
         # Only a confirmed submission may be recorded as sent.
         if data is None:
             raise ElectricaError("Electrica did not accept the reading (HTTP 404)")

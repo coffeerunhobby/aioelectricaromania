@@ -9,28 +9,23 @@ from typing import Final
 # are stable and cheap to parse.
 BASE_URL: Final = "https://api.myelectrica.ro/api"
 
-LOGIN_URL: Final = f"{BASE_URL}/login"
+LOGIN_PATH: Final = "/login"
 # Account tree: the client codes owned by the login and the NLC (loc de consum)
 # under each one. This is the entry point every other call keys off.
-HIERARCHY_URL: Final = f"{BASE_URL}/account-data-hierarchy"
-CLIENT_DATA_URL: Final = f"{BASE_URL}/client-data/{{client_code}}"
-CONTRACT_URL: Final = f"{BASE_URL}/contract-nlc-details/{{nlc}}"
+HIERARCHY_PATH: Final = "/account-data-hierarchy"
+CLIENT_DATA_PATH: Final = "/client-data/{client_code}"
+CONTRACT_PATH: Final = "/contract-nlc-details/{nlc}"
 # Invoices/payments take the date range as path segments (YYYY-MM-DD), and
 # invoices additionally take an "unpaid only" flag as "true"/"false".
-INVOICES_URL: Final = (
-    f"{BASE_URL}/client-code-invoices"
-    "/{client_code}/{start_date}/{end_date}/{unpaid}"
-)
-PAYMENTS_URL: Final = (
-    f"{BASE_URL}/client-code-payments/{{client_code}}/{{start_date}}/{{end_date}}"
-)
+INVOICES_PATH: Final = "/client-code-invoices/{client_code}/{start_date}/{end_date}/{unpaid}"
+PAYMENTS_PATH: Final = "/client-code-payments/{client_code}/{start_date}/{end_date}"
 # How far back to ask for invoice/payment history.
 HISTORY_LOOKBACK_DAYS: Final = 730
-METER_LIST_URL: Final = f"{BASE_URL}/meter-list/{{nlc}}"
-READINGS_URL: Final = f"{BASE_URL}/readings/{{client_code}}/{{nlc}}"
+METER_LIST_PATH: Final = "/meter-list/{nlc}"
+READINGS_PATH: Final = "/readings/{client_code}/{nlc}"
 # NB: "consumtion" is Electrica's own spelling in the endpoint path.
-CONVENTION_URL: Final = f"{BASE_URL}/consumtion-convention/{{nlc}}"
-SET_INDEX_URL: Final = f"{BASE_URL}/set-index"
+CONVENTION_PATH: Final = "/consumtion-convention/{nlc}"
+SET_INDEX_PATH: Final = "/set-index"
 
 REQUEST_TIMEOUT: Final = 30
 

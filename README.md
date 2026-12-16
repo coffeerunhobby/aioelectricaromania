@@ -12,19 +12,21 @@ Unofficial; not affiliated with or endorsed by Electrica.
 ```python
 import aiohttp
 from aioelectricaromania import ElectricaApiClient
-from aioelectricaromania.parser import parse_invoices, parse_readings
+from aioelectricaromania.parser import parse_invoices
 
 async with aiohttp.ClientSession() as session:
     client = ElectricaApiClient("user@example.com", "password", session)
-    for point in client.extract_points(await client.async_get_hierarchy()):
-        invoices = parse_invoices(await client.async_get_invoices(point.client_code))
-        readings = parse_readings(await client.async_get_readings(point.client_code, point.nlc))
-        print(point.address, [i.total for i in invoices if i.is_unpaid], readings[-1:])
-    await client.close()
+    hierarchy = await client.async_get_hierarchy()
+    for found in client.extract_points(hierarchy):
+        point = await client.async_get_point(found, hierarchy)
+        point.invoices = parse_invoices(await client.async_get_invoices(found.client_code))
+        print(point.address, point.amount_due, point.latest_reading)
 ```
 
-The client returns the API's answers as they are; `aioelectricaromania.parser` turns
-them into the models (`Invoice`, `Payment`, `Reading`, `PointData`).
+`async_get_point` runs its requests at the same time, over one sign-in. Invoices and
+payments belong to a client code, which several points can share. The other methods
+return the API's answers as they are; `aioelectricaromania.parser` turns them into the
+models (`Invoice`, `Payment`, `Reading`).
 
 `async_set_index(nlc, meter_serial, register_code, index)` reports a self-read meter
 index. Electrica only accepts it inside the self-reading window
