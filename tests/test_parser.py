@@ -216,6 +216,8 @@ def test_self_read_closed_when_unavailable():
 def test_an_unpaid_invoice_is_overdue_only_after_its_due_date():
     point = models.PointData(nlc=NLC, client_code=CLIENT, invoices=parser.parse_invoices(INVOICES))
     assert point.latest_invoice is point.invoices[0]
+    assert point.next_due_date == date(2026, 7, 29)
+    assert models.PointData(nlc=NLC, client_code=CLIENT).next_due_date is None
     assert point.overdue_invoices(date(2026, 7, 29)) == []
     assert point.overdue_invoices(date(2026, 7, 30)) == [point.invoices[0]]
 

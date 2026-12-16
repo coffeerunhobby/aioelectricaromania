@@ -147,6 +147,11 @@ class PointData:
     def unpaid_invoices(self) -> list[Invoice]:
         return [i for i in self.invoices if i.is_unpaid]
 
+    @property
+    def next_due_date(self) -> date | None:
+        """The earliest due date among the unpaid invoices; ``None`` when all are paid."""
+        return min((i.due_date for i in self.unpaid_invoices if i.due_date), default=None)
+
     def overdue_invoices(self, today: date) -> list[Invoice]:
         return [i for i in self.invoices if i.is_overdue(today)]
 
