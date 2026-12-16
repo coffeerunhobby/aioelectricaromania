@@ -68,6 +68,26 @@ def parse_readings(payload: Any) -> list[Reading]:
     return readings
 
 
+# OBIS code of the total active energy taken from the grid.
+CONSUMPTION_REGISTER = "1.8.0"
+
+
+def consumption_readings(readings: list[Reading]) -> list[Reading]:
+    """Only the readings of the consumption counter.
+
+    A meter with solar panels also reports the energy it feeds into the grid
+    (2.8.0). Mixed into one series, the two counters make nonsense of the index.
+    Readings without a register are kept; when there is no total, the first
+    consumption register (1.8.x) stands in for it.
+    """
+    codes = sorted({str(r.register).strip() for r in readings if r.register})
+    consumption = [code for code in codes if code.startswith("1.8.")]
+    if not codes:
+        return readings
+    wanted = CONSUMPTION_REGISTER if CONSUMPTION_REGISTER in codes else next(iter(consumption), None)
+    return [r for r in readings if not r.register or str(r.register).strip() == wanted]
+
+
 def parse_invoices(payload: Any) -> list[Invoice]:
     """Invoices, newest first."""
     invoices = [

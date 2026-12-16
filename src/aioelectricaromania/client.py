@@ -37,7 +37,14 @@ from .const import (
 )
 from .exceptions import ElectricaAuthError, ElectricaConnectionError, ElectricaError
 from .models import ConsumptionPoint, PointData
-from .parser import apply_hierarchy, parse_contract, parse_convention, parse_meter, parse_readings
+from .parser import (
+    apply_hierarchy,
+    consumption_readings,
+    parse_contract,
+    parse_convention,
+    parse_meter,
+    parse_readings,
+)
 
 
 def _unreachable(err: aiohttp.ClientError) -> ElectricaConnectionError:
@@ -165,11 +172,16 @@ class ElectricaApiClient:
 
     @staticmethod
     def _extract_message(data: Any) -> str | None:
-        if isinstance(data, dict):
-            for key in ("message", "error_message", "msg", "detail"):
-                value = data.get(key)
-                if isinstance(value, str) and value:
-                    return value
+        """Electrica's own reason, wherever the answer nests it."""
+        if not isinstance(data, dict):
+            return None
+        for key, value in data.items():
+            if key.lower() in ("message", "error_message", "errormessage", "msg", "detail"):
+                if isinstance(value, str) and value.strip():
+                    return value.strip()[:200]
+        for value in data.values():
+            if found := ElectricaApiClient._extract_message(value):
+                return found
         return None
 
     @staticmethod
@@ -207,6 +219,10 @@ class ElectricaApiClient:
                     if resp.status == 404:
                         return None
                     if resp.status >= 400:
+                        if payload is not None and resp.status < 500:
+                            # A submission: the reason is meant for the user.
+                            reason = self._extract_message(await self._decode(resp))
+                            raise ElectricaError(reason or f"Electrica API error: HTTP {resp.status}")
                         # The URL is not named: it carries the account and point numbers.
                         raise ElectricaError(f"Electrica API error: HTTP {resp.status}")
                     return await self._decode(resp)
@@ -267,7 +283,7 @@ class ElectricaApiClient:
         data.pac_start = meter.get("pac_start") or data.pac_start
         data.pac_end = meter.get("pac_end") or data.pac_end
         data.pac_available = bool(meter.get("pac_available"))
-        data.readings = parse_readings(readings.result())
+        data.readings = consumption_readings(parse_readings(readings.result()))
         data.convention = parse_convention(convention.result())
         return data
 

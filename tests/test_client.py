@@ -236,6 +236,7 @@ def test_points_are_found_once_each_with_a_readable_address():
         (Answer(status=404), False),
         (Answer({"error": True, "message": "Index invalid"}), False),
         (Answer({"status": "1", "httpCode": "500", "body": {}}), False),
+        (Answer({"body": {"errorMessage": "Exista citire"}}, status=400), False),
         (Answer({"status": "1", "httpCode": "200", "body": {"response": {}}}), True),
         (Answer({"status": "0", "httpCode": "200"}), True),
     ],
@@ -251,5 +252,7 @@ async def test_a_submission_counts_only_when_electrica_confirms_it(api, client, 
             ],
         }
     else:
-        with pytest.raises(ElectricaError):
+        with pytest.raises(ElectricaError) as err:
             await client.async_set_index(NLC, "SYNTH-METER", "1.8.0", 800)
+        if answer.status == 400:
+            assert str(err.value) == "Exista citire"

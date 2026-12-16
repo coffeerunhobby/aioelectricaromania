@@ -239,3 +239,17 @@ def test_odd_shapes_never_raise():
 
 def test_the_contract_keeps_only_scalars():
     assert parser.parse_contract(_wrap({"a": "1", "b": [], "c": {}})) == {"a": "1"}
+
+
+def _reading(register, index=1.0):
+    return models.Reading(reading_date=date(2026, 4, 28), index=index, register=register)
+
+
+def test_energy_fed_into_the_grid_is_not_consumption():
+    taken, fed, unnamed = _reading("1.8.0"), _reading("2.8.0"), _reading(None)
+    assert parser.consumption_readings([taken, fed, unnamed]) == [taken, unnamed]
+    assert parser.consumption_readings([fed]) == []
+    assert parser.consumption_readings([unnamed]) == [unnamed]
+    # Without a total, one consumption register is followed rather than a mix.
+    day, night = _reading("1.8.1"), _reading("1.8.2")
+    assert parser.consumption_readings([night, day, fed]) == [day]
