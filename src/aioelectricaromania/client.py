@@ -12,6 +12,7 @@ creates one and closes it in :meth:`ElectricaApiClient.close`.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
@@ -51,6 +52,10 @@ def _unreachable(err: aiohttp.ClientError) -> ElectricaConnectionError:
     """A fixed message: aiohttp's own text can quote the URL, which carries
     client codes and consumption point numbers."""
     return ElectricaConnectionError(f"Electrica could not be reached ({type(err).__name__})")
+
+
+# Electrica's messages can name the meter, the consumption point or the e-mail.
+_IDENTIFIER = re.compile(r"[^\s@]+@[^\s@]+|\d{5,}")
 
 
 @asynccontextmanager
@@ -172,13 +177,13 @@ class ElectricaApiClient:
 
     @staticmethod
     def _extract_message(data: Any) -> str | None:
-        """Electrica's own reason, wherever the answer nests it."""
+        """Electrica's own reason, wherever the answer nests it, without identifiers."""
         if not isinstance(data, dict):
             return None
         for key, value in data.items():
             if key.lower() in ("message", "error_message", "errormessage", "msg", "detail"):
                 if isinstance(value, str) and value.strip():
-                    return value.strip()[:200]
+                    return _IDENTIFIER.sub("…", value.strip())[:200]
         for value in data.values():
             if found := ElectricaApiClient._extract_message(value):
                 return found

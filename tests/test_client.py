@@ -146,6 +146,13 @@ async def test_login_failures(api, client, answer, error, message):
         await client.async_login()
 
 
+async def test_a_message_never_carries_an_identifier(api, client):
+    api.on(LOGIN_PATH, Answer({"error": True, "message": f"user@example.com necunoscut, NLC {NLC}, cod 12"}))
+    with pytest.raises(ElectricaAuthError) as err:
+        await client.async_login()
+    assert str(err.value) == "… necunoscut, NLC …, cod 12"
+
+
 # ── Requests ────────────────────────────────────────────────────────────────
 async def test_an_expired_token_is_renewed_once(api, client):
     api.on(HIERARCHY_PATH, Answer(status=401), Answer(TREE))
